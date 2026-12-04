@@ -274,8 +274,16 @@ async def voice_sample(voice_id: str, request: Request):
 @router.get("/health")
 async def health(request: Request):
     ctx = request.app.ctx
+    # degraded：实现了、也启用了，却因缺权重/未验证而不可用的 workflow。进程
+    # 存活但能力缩水时 status 必须显式不同于 healthy（11-15 事故教训）。
+    try:
+        deg = capabilities.degraded()
+    except Exception as e:  # liveness 探针不能因能力探测异常而 500
+        deg = [{"workflow": "*", "reason": f"capability probe failed: {e}"}]
     return {
-        "status": "healthy", "service": "JAV", "version": VERSION,
+        "status": "degraded" if deg else "healthy",
+        "degraded": deg,
+        "service": "JAV", "version": VERSION,
         "auth": "bearer" if config.API_TOKEN else "disabled",
         "state": ctx.sup.state, "active_profile": ctx.sup.active_profile,
         "queued": ctx.store.queued_count(),

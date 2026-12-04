@@ -11,30 +11,42 @@ from datetime import datetime
 from datetime import timezone as datetime_timezone
 from pathlib import Path
 
-from . import capabilities, config, providers
+from . import config, providers
 from .models import EXT_KIND
 from .runtime.base import BackendCrash
 from .runtime.supervisor import AdmissionDenied
 
 
 class EventBus:
+    """Per-job SSE fan-out. 每个订阅队列有界：消费者卡住时丢**最旧**事件，
+    保证最新（含终态）事件必达；最后一个订阅者退订即删键，避免 _subs 随
+    历史 job 数无限增长。"""
+    MAXSIZE = 64
+
     def __init__(self):
         self._subs: dict[str, set] = {}
 
     def subscribe(self, job_id: str) -> asyncio.Queue:
-        q: asyncio.Queue = asyncio.Queue()
+        q: asyncio.Queue = asyncio.Queue(maxsize=self.MAXSIZE)
         self._subs.setdefault(job_id, set()).add(q)
         return q
 
     def unsubscribe(self, job_id: str, q: asyncio.Queue):
-        self._subs.get(job_id, set()).discard(q)
+        subs = self._subs.get(job_id)
+        if subs is None:
+            return
+        subs.discard(q)
+        if not subs:
+            del self._subs[job_id]
 
     def publish(self, job_id: str, event: dict):
-        for q in list(self._subs.get(job_id, set())):
-            try:
-                q.put_nowait(event)
-            except asyncio.QueueFull:
-                pass
+        for q in list(self._subs.get(job_id, ())):
+            if q.full():
+                try:
+                    q.get_nowait()  # drop oldest, keep the newest/terminal
+                except asyncio.QueueEmpty:
+                    pass
+            q.put_nowait(event)
 
 
 def _age_s(iso_ts: str) -> float:
@@ -148,12 +160,9 @@ class Scheduler:
         job = self._cpu_target()
         if job is None:
             return False
-        claimed = self.store.claim_next(job["runtime_profile"])
-        if claimed is None or claimed["id"] != job["id"]:
-            if claimed:
-                self.store.set_status(claimed["id"], "queued")
-                self.wake()
-            return bool(claimed)
+        claimed = self.store.claim_job(job["id"])
+        if claimed is None:
+            return True  # 被取消/被 GPU 通道抢先：状态已变，下轮重新挑
         await self.run_job(claimed, lane="cpu")
         return True
 
@@ -187,14 +196,12 @@ class Scheduler:
         job = self.choose()
         if job is None:
             return False
-        claimed = self.store.claim_next(job["runtime_profile"])
-        # priority ordering could have been beaten by another claim; loop is
-        # single-flight, so claim must match unless job got cancelled.
-        if claimed is None or claimed["id"] != job["id"]:
-            if claimed:
-                self.store.set_status(claimed["id"], "queued")
-                self.wake()
-            return bool(claimed)
+        # 按 id 做 compare-and-set 认领：挑选与认领不可能不一致。失败只意味着
+        # 该任务已不在 queued（被取消/被 CPU 通道抢先），返回 True 让外层重挑——
+        # 它不会再被 choose() 选中，因此不存在空转。
+        claimed = self.store.claim_job(job["id"])
+        if claimed is None:
+            return True
         await self.run_job(claimed)
         return True
 
@@ -284,7 +291,8 @@ class Scheduler:
             except Exception as e:
                 await self._fail_or_retry(job, f"output ingest failed: {e}", "ingest_error")
                 return
-            capabilities.mark_validated(job["provider"], job["workflow"])
+            # completed 记录本身即"已在本机验证"（capabilities 从 jobs 表推导），
+            # 不再逐任务读写 capability_flags.json
             self._finish(job["id"], "completed")
         else:
             if result.get("error_type") == "oom_error":

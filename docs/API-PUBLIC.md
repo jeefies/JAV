@@ -177,7 +177,9 @@ IC-LoRA 控制族（union_control/motion_control/inpaint/outpaint/ic_lora）：�
 
 ### 4.1 `GET /v1/health`（无需鉴权）
 
-`{ "status": "healthy", "service": "JAV", "version": "…", "auth": "bearer|disabled", "state": "STOPPED|STARTING|READY|DRAINING|STOPPING", "active_profile": null|"…", "queued": n, "scheduler_running": true }`
+`{ "status": "healthy|degraded", "degraded": [ { "workflow": "ltx25.t2v", "reason": "…" } ], "service": "JAV", "version": "…", "auth": "bearer|disabled", "state": "STOPPED|STARTING|READY|DRAINING|STOPPING", "active_profile": null|"…", "queued": n, "scheduler_running": true }`
+
+`status=degraded`：服务存活，但有已实现且已启用的 workflow 因缺权重或未验证而不可用（明细见 `degraded`，正常时为空数组）。运维显式关闭的 runtime 不计入。
 
 ### 4.2 `GET /v1/capabilities`
 

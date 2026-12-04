@@ -232,7 +232,10 @@ OVERLAY: dict[tuple[str, str], tuple[str, str, str | None]] = {
         "队列快照", "Queue snapshot",
         "active_profile/state + `cpu_*` 兜底通道观测 + 各 profile 排队深度。"),
     ("get", "/v1/health"): (
-        "健康检查", "Liveness", "liveness + 调度器/状态机概况。公开 GET。"),
+        "健康检查", "Liveness",
+        "liveness + 调度器/状态机概况。公开 GET。`status` 为 `healthy` 或 "
+        "`degraded`：后者表示有已实现且已启用的 workflow 因缺权重/未验证而不可用，"
+        "明细见 `degraded: [{workflow, reason}]`（进程仍存活、可接其余任务）。"),
     ("get", "/v1/openapi.json"): (
         "本契约文档", "This contract",
         "OpenAPI 3.1 JSON（公开面，已剔除 internal 端点），供文档前端动态渲染。"),

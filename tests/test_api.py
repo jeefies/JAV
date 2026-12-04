@@ -23,7 +23,9 @@ def wait_for(client, job_id, terminal=("completed", "failed", "cancelled"), time
 
 def test_health_and_meta(app_client):
     h = app_client.get("/v1/health").json()
-    assert h["status"] == "healthy" and h["service"] == "JAV"
+    assert h["service"] == "JAV"
+    # 测试沙箱缺 ltx25/mh3 权重 → degraded；status 与明细必须一致
+    assert h["status"] == ("degraded" if h["degraded"] else "healthy")
     caps = app_client.get("/v1/capabilities").json()
     assert caps["zit"]["workflows"]["t2i"]["available"] is True
     assert caps["ltx25"]["workflows"]["t2v"]["available"] is False

@@ -325,7 +325,7 @@ class TestFlagsDurability:
         f.unlink()                                      # 误删
         capabilities.mark_validated("zit", "after")     # 不得覆盖 .prev
         assert json.loads(prev.read_text()).get("zit.keepA")
-        assert not json.loads(f.read_text()).get("zit.keepA")  # 删除=重置语义不变
+        assert not json.loads(f.read_text()).get("zit.keepA")  # 新文件不继承旧内容（能力状态另由 jobs 表兜底）
         f.write_text("{trunca")
         capabilities._LAST_GOOD_FLAGS = None
         capabilities.mark_validated("zit", "post_corrupt")

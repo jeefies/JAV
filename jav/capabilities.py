@@ -1,9 +1,18 @@
 """Dynamic capability discovery (JAV-DESIGN 5): weights present + manifest
-exists + operator flag. Interface existing != hardware validated."""
+exists + hardware validated. Interface existing != hardware validated.
+
+验证状态的真相源（2026-12-04 起）：
+  1. jobs 表里该 provider.workflow 有过 completed 记录 → 已验证（只增不删，
+     任务表无清理逻辑，不会再像 11-15 那样因一个 json 文件丢失而全线回退）；
+  2. capability_flags.json 只做运维**覆盖**：`true` = 预放行（首次验证 smoke
+     用），`false` = 吊销（优先级最高）；文件缺失/被删 = 无覆盖，不再等于
+     "全部未验证"。
+"""
 from __future__ import annotations
 
 import json
 import os
+import sqlite3
 import threading
 import time
 from pathlib import Path
@@ -21,7 +30,7 @@ IMPLEMENTED = {"zit.t2i", "zit.i2i", "zit.inpaint",
                 "mh3.multiframe", "cosyvoice.t2a", "qwen3tts.voice_design",
                 "qwen3tts.voice_clone"}
 
-# Workflows that passed a real-hardware smoke test (recorded, not inferred).
+# Operator overrides on top of the jobs-table record (see module docstring).
 FLAGS_FILE = Path(config.DATA_DIR) / "capability_flags.json"
 _LAST_GOOD_FLAGS: dict | None = None
 
@@ -155,8 +164,42 @@ def capabilities() -> dict:
     return out
 
 
+def _validated_from_jobs() -> set[str]:
+    """{"provider.workflow"} that have ever completed on this box. Read-only
+    connection per call (cached by capabilities() TTL); any DB error → empty
+    set, i.e. falls back to flags/defaults — never raises into the API."""
+    try:
+        con = sqlite3.connect(f"file:{config.DB_PATH}?mode=ro", uri=True, timeout=2)
+        try:
+            rows = con.execute("SELECT DISTINCT provider, workflow FROM jobs "
+                               "WHERE status='completed'").fetchall()
+        finally:
+            con.close()
+        return {f"{p}.{w}" for p, w in rows}
+    except Exception:
+        return set()
+
+
+# 计入 degraded 的不可用原因前缀：这些都意味着"本该能用却用不了"。
+# 运维显式关闭（disabled/revoked）与模板未实现属于预期状态，不算降级。
+_DEGRADED_REASONS = ("weights missing", "not validated")
+
+
+def degraded() -> list[dict]:
+    """Workflows that are implemented + enabled but currently unavailable.
+    /v1/health 据此报告 status=degraded——11-15 flags 丢失后视频全线 415 三周
+    无人察觉，因为 health 一直是 healthy。"""
+    out = []
+    for provider, v in capabilities().items():
+        for wf, e in v["workflows"].items():
+            if not e["available"] and e.get("reason", "").startswith(_DEGRADED_REASONS):
+                out.append({"workflow": f"{provider}.{wf}", "reason": e["reason"]})
+    return out
+
+
 def _capabilities_compute() -> dict:
     flags = _load_flags()
+    done = _validated_from_jobs()
     profiles = config.load_profiles()
     out: dict = {}
     for provider, wfmap in PROVIDER_WORKFLOWS.items():
@@ -172,7 +215,9 @@ def _capabilities_compute() -> dict:
                 present, detail = _weights_for(profile, wf)
                 if not present:
                     entry["reason"] = f"weights missing: {detail}"
-                elif not flags.get(key, provider == "zit"):
+                elif flags.get(key) is False:
+                    entry["reason"] = "revoked by operator"
+                elif not (flags.get(key) or key in done or provider == "zit"):
                     entry["reason"] = "not validated on this hardware"
                 else:
                     entry["available"] = True

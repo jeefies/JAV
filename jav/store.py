@@ -177,6 +177,26 @@ class Store:
         d["status"] = "starting_runtime"
         return d
 
+    def claim_job(self, job_id: str) -> dict | None:
+        """Atomically take ONE specific queued job (compare-and-set on status).
+        None = it is no longer queued (cancelled/claimed meanwhile). The
+        scheduler picks in Python and claims by id, so pick and claim can
+        never disagree (claim_next 按 profile 认领 + 比对 id 的旧路径在同
+        created_at 平局时有同步空转风险)。"""
+        with self._lock:
+            cur = self._conn.execute(
+                "UPDATE jobs SET status='starting_runtime', started_at=? "
+                "WHERE id=? AND status='queued'", (now(), job_id))
+            if cur.rowcount != 1:
+                self._conn.commit()
+                return None
+            row = self._conn.execute("SELECT * FROM jobs WHERE id=?", (job_id,)).fetchone()
+            self._conn.commit()
+        d = dict(row)
+        d["payload"] = json.loads(d["payload"])
+        d["assets"] = json.loads(d["assets"])
+        return d
+
     def oldest_queued(self) -> list[dict]:
         rows = self._rows(
             "SELECT * FROM jobs WHERE status='queued' ORDER BY created_at ASC")

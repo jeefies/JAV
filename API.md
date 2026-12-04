@@ -256,7 +256,11 @@
 - `POST /v1/runtime/unload` — 立即释放 active runtime（不等空闲超时），
   返回卸载前 profile 与队列快照；**有 starting_runtime/running 任务时 409**
   （绝不中途打断在途任务；先 cancel）
-- `GET /v1/health` — liveness
+- `GET /v1/health` — liveness；`status` = `healthy|degraded`，后者附
+  `degraded: [{workflow, reason}]`（已实现+已启用却因缺权重/未验证不可用的
+  workflow；disabled/revoked 不计）。验证状态以 jobs 表 completed 记录为真相，
+  `capability_flags.json` 只做覆盖（`true` 预放行 / `false` 吊销，reason
+  `revoked by operator`），文件缺失 ≠ 全部未验证
 - `GET /v1/openapi.json` — **公开 OpenAPI 3.1 契约**（策划视图：剔除
   `/v1/internal/*`、按资源打 tags、非 GET 标注 bearer；requestBody 类型来自
   Pydantic 模型不会漂移，描述文本对齐本文档）。FastAPI 默认

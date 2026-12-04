@@ -9,6 +9,7 @@ import time
 from pathlib import Path
 
 from . import config
+from . import voices
 from .models import PROVIDER_WORKFLOWS
 
 # Workflows whose provider templates are implemented in code.
@@ -16,8 +17,9 @@ IMPLEMENTED = {"zit.t2i", "zit.i2i", "zit.inpaint",
                "ltx25.t2v", "ltx25.i2v", "ltx25.flf2v", "ltx25.a2v", "ltx25.ia2v", "ltx25.bbox_control",
                "ltx25.union_control", "ltx25.motion_control", "ltx25.inpaint",
                "ltx25.outpaint", "ltx25.ic_lora",
-               "mh3.t2v", "mh3.i2v", "mh3.fl2v", "mh3.ref2v", "mh3.fun_control",
-               "mh3.multiframe", "cosyvoice.t2a"}
+                "mh3.t2v", "mh3.i2v", "mh3.fl2v", "mh3.ref2v", "mh3.fun_control",
+                "mh3.multiframe", "cosyvoice.t2a", "qwen3tts.voice_design",
+                "qwen3tts.voice_clone"}
 
 # Workflows that passed a real-hardware smoke test (recorded, not inferred).
 FLAGS_FILE = Path(config.DATA_DIR) / "capability_flags.json"
@@ -74,8 +76,9 @@ _MH3_MODEL_SUBDIRS = ("diffusion_models", "text_encoders", "vae", "loras",
                       "checkpoints", "model_patches", "latent_upscale_models")
 
 
-def _weights_for(profile: str) -> tuple[bool, str]:
-    """Return (present, detail) for the profile's big weights on disk."""
+def _weights_for(profile: str, workflow: str | None = None) -> tuple[bool, str]:
+    """Return (present, detail) for the profile's big weights on disk.
+    workflow 区分同一 profile 内的多 checkpoint（qwen3tts: design/clone）。"""
     if profile == "zit":
         ok = config.ZIT_WEIGHTS_DIR.is_dir() and any(
             (config.ZIT_WEIGHTS_DIR / p).exists()
@@ -116,6 +119,20 @@ def _weights_for(profile: str) -> tuple[bool, str]:
         if not (r / "third_party" / "Matcha-TTS").is_dir():
             missing.append("repo:third_party/Matcha-TTS/")
         return not missing, f"CosyVoice3 files missing {missing}"
+    if profile == "qwen3tts":
+        # 两个 workflow 各查各的 checkpoint：design 缺 VD 不影响 clone 可用，反之亦然
+        if workflow == "voice_clone":
+            m = config.QWEN3TTS_BASE_WEIGHTS_DIR
+        else:
+            m = config.QWEN3TTS_WEIGHTS_DIR
+        need = ["model.safetensors", "config.json", "generation_config.json",
+                "preprocessor_config.json", "tokenizer_config.json",
+                "vocab.json", "merges.txt",
+                "speech_tokenizer/model.safetensors",
+                "speech_tokenizer/config.json",
+                "speech_tokenizer/preprocessor_config.json"]
+        missing = [n for n in need if not (m / n).is_file()]
+        return not missing, f"Qwen3-TTS {m.name} files missing {missing}"
     return False, "unknown profile"
 
 
@@ -152,7 +169,7 @@ def _capabilities_compute() -> dict:
             elif not profiles[profile].enabled:
                 entry["reason"] = "runtime disabled by operator"
             else:
-                present, detail = _weights_for(profile)
+                present, detail = _weights_for(profile, wf)
                 if not present:
                     entry["reason"] = f"weights missing: {detail}"
                 elif not flags.get(key, provider == "zit"):
@@ -162,6 +179,8 @@ def _capabilities_compute() -> dict:
             out[provider]["workflows"][wf] = entry
     if "cosyvoice" in out:
         out["cosyvoice"]["model"] = _cosyvoice_model_info()
+    if "qwen3tts" in out:
+        out["qwen3tts"]["model"] = _qwen3tts_model_info()
     return out
 
 
@@ -196,7 +215,89 @@ def _cosyvoice_model_info() -> dict:
             "text_frontend": True,     # wetext normalizes numbers/abbreviations
             "mono_lossless_wav": True,
         },
-        "voice_kinds": ["local", "community", "cloud"],
+        # 音色 kind 枚举以 voices 注册表为单一事实源（voices._KINDS 已含
+        # "designed"=qwen3tts 音色设计产物登记的固定音色）；此处直接引用，
+        # 避免"能力清单说三种、注册表收四种"的漂移把客户端挡在门外。
+        "voice_kinds": list(voices._KINDS),
+    }
+
+
+def _qwen3tts_weights_fingerprint(data, which: str = "design") -> str | None:
+    """model.safetensors sha from the registered weights manifest.
+
+    data 是调用方已经读好的 manifest 解析结果（dict）：weights.json 体积不小，
+    而 capabilities() 在 TTL 缓存窗口内会被 POST /v1/jobs（batch = 64x）反复
+    触发，每个 model info 都重读重解析整份文件是纯浪费。行为与原来一致：
+    同样的 sha 前 12 位、同样的 None-on-failure。"""
+    try:
+        root = (config.QWEN3TTS_BASE_WEIGHTS_DIR if which == "base"
+                else config.QWEN3TTS_WEIGHTS_DIR)
+        key = str(root / "model.safetensors")
+        return (data.get(key) or {}).get("sha256", "")[:12] or None
+    except Exception:
+        return None
+
+
+# faster_qwen3_tts 的引擎版本号：import 一次就够（它会把 qwen-tts-hf 全家桶
+# 拉进解释器），缓存成模块级字面量，后续 recompute 直接复用；装不上则缓存
+# "not installed" 提示串，不再每次 try/except 重试。
+_ENGINE_STR: str | None = None
+_ENGINE_LOCK = threading.Lock()
+
+
+def _qwen3tts_engine_str() -> str:
+    global _ENGINE_STR
+    if _ENGINE_STR is not None:
+        return _ENGINE_STR
+    with _ENGINE_LOCK:
+        if _ENGINE_STR is None:
+            try:
+                import faster_qwen3_tts
+                _ENGINE_STR = (f"faster-qwen3-tts "
+                               f"{getattr(faster_qwen3_tts, '__version__', '?')}")
+            except Exception:
+                _ENGINE_STR = "faster-qwen3-tts (not installed in service env)"
+    return _ENGINE_STR
+
+
+def _qwen3tts_model_info() -> dict:
+    # weights.json 每次调用只读一次（两个指纹共用同一份解析结果）；
+    # 引擎版本号走模块级缓存（见 _qwen3tts_engine_str）。
+    try:
+        manifest = json.loads((Path(config.DATA_DIR) / "weights.json").read_text())
+    except Exception:
+        manifest = {}
+    return {
+        "name": config.QWEN3TTS_MODEL_NAME,
+        "weights": config.QWEN3TTS_MODEL_REPO,
+        "weights_fingerprint": _qwen3tts_weights_fingerprint(manifest, "design"),
+        "engine": _qwen3tts_engine_str(),
+        "native_sample_rate": config.QWEN3TTS_NATIVE_SR,
+        "languages": list(config.QWEN3TTS_LANGUAGES),
+        "workflows": {
+            "voice_design": {
+                "checkpoint": config.QWEN3TTS_MODEL_NAME,
+                "input": "text + natural-language timbre description (instruct)",
+                "pinning": "none — every call re-samples a fresh timbre",
+            },
+            "voice_clone": {
+                "checkpoint": config.QWEN3TTS_BASE_MODEL_NAME,
+                "weights_fingerprint": _qwen3tts_weights_fingerprint(manifest, "base"),
+                "input": "text + 3s reference take + verbatim transcript "
+                         "(GET /v1/voices registry, or inline reference_audio+reference_text)",
+                "pinning": "register the reference once via POST /v1/voices, "
+                           "then reuse the voice_id across lines",
+            },
+        },
+        "features": {
+            "voice_design": True,       # instruct 自然语言音色描述（中文开箱）
+            "instruction_control": True,  # 描述/指令随文本自适应
+            "voice_clone": True,        # Base：3 秒参考克隆（固定音色路线）
+            "speed_control": True,      # ffmpeg atempo 后处理 0.5-2.0（不变调）
+            "cuda_graph_accel": True,   # faster-qwen3-tts 静态 KV + graph 重放
+            "mono_lossless_wav": True,
+            "cpu_fallback": False,      # GPU-only（1.7B CPU 无实用价值）
+        },
     }
 
 

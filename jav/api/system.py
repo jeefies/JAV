@@ -188,10 +188,15 @@ async def register_voice(request: Request):
     ctx = request.app.ctx
     body = await request.json()
     model = str(body.get("model", "")).strip()
-    if model and not model.startswith(config.COSYVOICE_MODEL_NAME.split("-")[0]):
+    # 兼容模型声明：现役两个 TTS 部署名（CosyVoice3 / Qwen3-TTS-Base）都接受，
+    # 其余一律 422（不静默入库）
+    compatible = (config.COSYVOICE_MODEL_NAME.split("-")[0],  # "Fun"
+                  config.QWEN3TTS_BASE_MODEL_NAME)
+    if model and not any(model.startswith(c) for c in compatible):
         raise HTTPException(422, detail=(
             f"voice declares model {model!r}, this deployment runs "
-            f"{config.COSYVOICE_MODEL_NAME!r}; register it on a compatible service"))
+            f"{config.COSYVOICE_MODEL_NAME!r} / {config.QWEN3TTS_BASE_MODEL_NAME!r}; "
+            f"register it on a compatible service"))
     entry = {"id": str(body.get("id", "")).strip(),
              "name": str(body.get("name", "")).strip(),
              "asset": str(body.get("prompt_asset", "")).strip(),

@@ -1,14 +1,15 @@
-"""Voice registry for cosyvoice.t2a (配音角色固定音色).
+"""Voice registry for cosyvoice.t2a (配音角色固定音色) + qwen3tts.voice_clone
+(设计音色固定：voice_design 产物登记为参考干声，Base 模型 3 秒克隆复用).
 
 config/voices.yaml maps stable per-character voice ids to a reference dry
 voice (asset id or a file path under /mnt/data/AV) + its exact transcript,
-which CosyVoice3 turns into a zero-shot speaker embedding. 与 profiles.yaml
-一样：字段级、mtime 缓存、未知 key 直接报错。
+which the TTS backends turn into a speaker embedding / clone prompt. 与
+profiles.yaml 一样：字段级、mtime 缓存、未知 key 直接报错。
 
 管理要求：
-  - 每条音色带 kind(local/community/cloud)、role(角色映射)、tags(声线描述)、
-    license(使用许可)、provenance(来源)、model(兼容模型) 元数据（全部可选，
-    旧条目照常解析）。
+  - 每条音色带 kind(local/community/cloud/**designed**=qwen3tts 音色设计产物
+    固定)、role(角色映射)、tags(声线描述)、license(使用许可)、provenance(来源)、
+    model(兼容模型) 元数据（全部可选，旧条目照常解析）。
   - 重复注册默认 409 拒绝，**不会默默覆盖**；显式 replace=true 才替换，并且
     旧内容进 history（版本递增，保留最近 20 版）。
   - 支持查询（GET 列表 / 单条详情含版本）、删除；试听走 asset/path 解析。
@@ -27,7 +28,7 @@ from . import config
 VOICE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 # 干声参考只允许这两个来源：JAV 资产库，或 AV 数据盘内的既有文件（红线同源）
 _ALLOWED_PATH_ROOTS = (config.DATA_DIR.resolve(), Path("/mnt/data/AV").resolve())
-_KINDS = ("local", "community", "cloud")
+_KINDS = ("local", "community", "cloud", "designed")
 _HISTORY_KEEP = 20
 
 _ENTRY_KEYS = {"id", "name", "prompt_text", "asset", "path", "description",

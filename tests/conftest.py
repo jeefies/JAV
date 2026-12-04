@@ -36,6 +36,27 @@ for _f in ("cosyvoice3.yaml", "llm.pt", "flow.pt", "hift.pt",
     (config.COSYVOICE_WEIGHTS_DIR / _f).write_text("{}")
 (config.COSYVOICE_WEIGHTS_DIR / "CosyVoice-BlankEN").mkdir(exist_ok=True)
 
+# Fake Qwen3-TTS VoiceDesign install so the voice_design capability gate passes
+config.QWEN3TTS_WEIGHTS_DIR = config.DATA_DIR / "fake_qwen3tts_weights"
+config.QWEN3TTS_WEIGHTS_DIR.mkdir(parents=True, exist_ok=True)
+for _f in ("model.safetensors", "config.json", "generation_config.json",
+           "preprocessor_config.json", "tokenizer_config.json",
+           "vocab.json", "merges.txt"):
+    (config.QWEN3TTS_WEIGHTS_DIR / _f).write_text("{}")
+(config.QWEN3TTS_WEIGHTS_DIR / "speech_tokenizer").mkdir(exist_ok=True)
+for _f in ("model.safetensors", "config.json", "preprocessor_config.json"):
+    (config.QWEN3TTS_WEIGHTS_DIR / "speech_tokenizer" / _f).write_text("{}")
+# Fake Base (clone) checkpoint: same layout, sibling dir
+config.QWEN3TTS_BASE_WEIGHTS_DIR = config.DATA_DIR / "fake_qwen3tts_base_weights"
+config.QWEN3TTS_BASE_WEIGHTS_DIR.mkdir(parents=True, exist_ok=True)
+for _f in ("model.safetensors", "config.json", "generation_config.json",
+           "preprocessor_config.json", "tokenizer_config.json",
+           "vocab.json", "merges.txt"):
+    (config.QWEN3TTS_BASE_WEIGHTS_DIR / _f).write_text("{}")
+(config.QWEN3TTS_BASE_WEIGHTS_DIR / "speech_tokenizer").mkdir(exist_ok=True)
+for _f in ("model.safetensors", "config.json", "preprocessor_config.json"):
+    (config.QWEN3TTS_BASE_WEIGHTS_DIR / "speech_tokenizer" / _f).write_text("{}")
+
 config.OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
 
 
@@ -92,7 +113,7 @@ class FakeBackend:
                     "cancel_requested": job_id in self.cancelled}
         import hashlib
         task = self.submitted[-1][1]
-        is_tts = task.get("mode") == "t2a"
+        is_tts = task.get("mode") in ("t2a", "voice_design", "voice_clone")
         ext = ".wav" if is_tts else ".png"
         label = "wav-bytes" if is_tts else "png-bytes"
         data = f"{label}-{job_id}".encode()
@@ -103,8 +124,15 @@ class FakeBackend:
         p.write_bytes(data)
         res = {"status": "success", "paths": [str(p)], "error": None}
         if is_tts:
+            mode = task.get("mode")
             res["meta"] = {"duration_s": 2.5, "sample_rate": 48000,
-                           "mode": "zero_shot", "voice_id": task.get("voice_id")}
+                           "mode": mode if mode in ("voice_design", "voice_clone")
+                                   else "zero_shot",
+                           "instruction": task.get("instruct_text")
+                           or task.get("instruct") or None,
+                           "language": task.get("language"),
+                           "speed": task.get("speed", 1.0),
+                           "voice_id": task.get("voice_id")}
         return res
 
     async def cancel(self, job_id):
@@ -146,7 +174,7 @@ def app_client(fresh_store):
     FakeBackend.release = False
 
     profiles = sup_mod.config.load_profiles()
-    for name in ("zit", "ltx25", "mh3.fl2va", "mh3.ref2va", "cosyvoice"):
+    for name in ("zit", "ltx25", "mh3.fl2va", "mh3.ref2va", "cosyvoice", "qwen3tts"):
         profiles[name].backend = "fake"
 
     store = Store()

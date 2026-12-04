@@ -23,11 +23,13 @@ from .. import config
 from .base import BaseBackend, BackendCrash, _await_sync
 from .comfy import ComfyBackend
 from .cosyvoice import CosyVoiceBackend
+from .qwen3tts import Qwen3TTSBackend
 from .zit import ZitBackend
 
 BACKEND_CLASSES: dict[str, type[BaseBackend]] = {
     "zit_subprocess": ZitBackend,
     "cosyvoice_subprocess": CosyVoiceBackend,
+    "qwen3tts_subprocess": Qwen3TTSBackend,
     "comfyui": ComfyBackend,
 }
 

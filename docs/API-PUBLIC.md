@@ -17,7 +17,7 @@
 
 | 字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
-| `provider` | string | 是 | `zit` \| `ltx25` \| `mh3` \| `cosyvoice` |
+| `provider` | string | 是 | `zit` \| `ltx25` \| `mh3` \| `cosyvoice` \| `qwen3tts` |
 | `workflow` | string | 是 | 见 §1.2 workflow 参数表 |
 | `inputs` | object | 是 | workflow 专属输入（prompt、asset_id 引用等） |
 | `generation` | object | 否 | `width`/`height`/`steps`/`guidance`/`strength`/`seed`/`duration`/`fps` 等，按 workflow 取用 |
@@ -72,6 +72,8 @@
 | `mh3.fun_control` | `prompt`, `control_video` | `control_strength`（默认 1.0，控制 canny/depth/pose/hed 风格视频） | 同上，默认 20 步 |
 | `mh3.multiframe` | `prompt`, `keyframes`（`[{image|video, time}]`，≤8，`time` 秒）, `reference_images`（1–9） | `turbo` | 同上，默认 20 步 |
 | `cosyvoice.t2a` | `text`（≤5000 字符，逐字朗读）, `voice_id`（`GET /v1/voices`）或 `reference_audio`+`reference_text`（内联试听） | `instruction`（表演指令，≤500 字符）, `text_frontend`（bool，默认 true）, `duration_limit_s`（时段溢出报告，见下） | `speed`（0.5–2.0，默认 1.0）/`sample_rate`（默认 48000）/`seed`（默认 42，确定性可缓存；-1 随机） |
+| `qwen3tts.voice_design` | `text`（≤5000 字符，逐字朗读）, `instruct`（自然语言音色描述，≤1000 字符，**中文描述开箱支持**） | `language`（默认 `Chinese`；auto/Chinese/English/Japanese/Korean/German/French/Russian/Portuguese/Spanish/Italian，大小写不敏感）, `duration_limit_s`（时段溢出报告，见下） | `speed`（0.5–2.0，默认 1.0，atempo 后处理不变调）/`temperature`（0.1–1.5，默认 0.9）/`max_new_tokens`（256–8192，默认 2048）/`sample_rate`（默认 48000）/`seed`（默认 42；-1 随机） |
+| `qwen3tts.voice_clone` | `text`（≤5000 字符，逐字朗读）, `voice_id`（`GET /v1/voices`，固定音色路线）或 `reference_audio`+`reference_text`（3 秒干声+逐字稿，内联试听，必须成对） | `instruct`（可选表演指令）, `language`（默认 `Chinese`）, `duration_limit_s` | 同 voice_design |
 
 `cosyvoice.t2a`（配音/对白干声，CosyVoice3）：
 - 输出 **WAV 单声道 PCM**，默认 48kHz；`outputs[].duration_s` 为音频实际时长（不截断台词，时长为生成结果）
@@ -83,6 +85,28 @@
 - **台词严格保持**：`text` 逐字朗读，服务不改写、不增删、不重复、不漏读，不会把参考音频逐字稿或表演指令念进结果；不引入任何额外模型扩写台词或优化提示词。中文/英文/数字处理：`text_frontend=true` 时 wetext 自动归一数字/缩写（读法），`false` 时按原文送模型（CV3 自带归一化）；拼音/ARPAbet 标记与 `[breath]`/`[laughter]`/`[cough]`/`[sigh]`/`<strong>` 等官方控制标记原样透传生效
 - **溢出报告**：`duration_limit_s` 设定台词时段上限；产物超限时任务仍正常完成，`meta.overflow=true` + `meta.duration_limit_s` 报告之——服务端**默认绝不截断、不自动加速**，保完整句尾
 - **回执**（audio 的 `outputs[].meta`）：实际 `mode`（`zero_shot`/`instruct2`）、`instruction` 原文、`voice_id`、`seed_used`、`speed`、`text_frontend`、`sample_rate`、`duration_s`、`channels`、`peak_dbfs`、`rms_dbfs`、`clipped_samples`；另含 `sha256`/`size_bytes`（`outputs[]` 顶层）。干声输出为**单声道无损 PCM16 WAV**、无背景音乐
+
+`qwen3tts.voice_design`（音色设计干声，Qwen3-TTS-12Hz-1.7B-VoiceDesign）：
+- 音色**不**来自注册参考音频：由 `instruct` 自然语言描述直接设计（无需 `/v1/voices`、无参考录音），描述同时承担声线与表演指令（如"成年青年男声，克制、稍疲惫，普通说话"）
+- 输出 **WAV 单声道 PCM16**，默认 48kHz（模型原生 24k 重采样）；`duration_s` 为实际时长（不截断台词）
+- **台词严格保持**：`text` 逐字朗读，服务不改写、不增删、不重复、不漏读，不会把音色描述念进结果
+- `language` 控制文本语种（默认 `Chinese`，`auto` 按文本自适应）；音色描述本身中英文均可
+- **采样说明**：上游为采样解码且无 seed 钩子，`seed` 只是尽力而为——同 seed 不保证逐样本复现；相同参数的重复请求由输出缓存稳定返回首次结果（回执 `seed_used` 如实记录）
+- **参数严格校验**：`inputs`/`generation` 只接受上表列出的键；未知键一律 `400` 明确报错
+- **溢出报告**：`duration_limit_s` 超限时 `meta.overflow=true` + `meta.duration_limit_s`，**默认绝不截断、不自动加速**
+- **回执**（audio 的 `outputs[].meta`）：`mode`="voice_design"、`instruction` 描述原文、`language`、`temperature`、`max_new_tokens`、`seed_used`、`speed`/`speed_applied`、`sample_rate`/`model_sample_rate`、`duration_s`、`channels`、`device`、`peak_dbfs`、`rms_dbfs`、`clipped_samples`；另含 `sha256`/`size_bytes`
+- GPU-only 档位：GPU 被其他家族占用时任务正常排队（与 zit 同语义）
+- **语速**：`speed` 0.5–2.0（默认 1.0），上游无语速参数，服务端 ffmpeg atempo 后处理实现（不变调）；回执带 `speed` 与 `speed_applied: true`
+
+`qwen3tts.voice_clone`（固定音色干声，Qwen3-TTS-12Hz-1.7B-Base，3 秒参考克隆）：
+- **解决"挑中的音色固定不下来"**：voice_design 每次都是"描述+采样"重新造音色，跨句会漂移；固定路线 = ① voice_design 跑几句候选 → ② 挑中一条产物 → ③ `POST /v1/voices` 登记 `{id, name, prompt_asset: <该产物的 asset_id>, prompt_text: <生成时用的 text>, model: "Qwen3-TTS-12Hz-1.7B-Base", kind: "designed"}` → ④ 之后所有台词用 `voice_clone` + `voice_id` 出片，音色跨句跨场景稳定（注册表版本化/409 不覆盖/试听语义同 cosyvoice 音色管理）
+- 输出 **WAV 单声道 PCM16**，默认 48kHz（模型原生 24k 重采样）；`duration_s` 为实际时长（不截断台词）
+- **台词严格保持**：`text` 逐字朗读，服务不改写、不增删、不重复、不漏读，不会把参考逐字稿或表演指令念进结果
+- `instruct` 可选：在克隆音色上叠加表演指令（情绪/语气）；不传即参考干声的原样表达
+- **采样说明**：同 voice_design——采样解码无 seed 钩子，同 seed 不保证逐样本复现；相同参数的重复请求由输出缓存稳定返回首次结果
+- **参数严格校验**：只接受上表列出的键，未知键一律 `400`；voice_design 与 voice_clone 的白名单不同（如 voice_design 传 `voice_id` 会 400）
+- **溢出报告**：同 voice_design；`duration_limit_s` 超限仅报告不截断
+- **回执**：`mode`="voice_clone" 且带 `voice_id`；`instruction` 未传时为 null；其余字段同 voice_design
 
 ltx25 通用扩展：`generation.mode = "fast"`（默认）| `"high"`（两段式高清，输出约 2× 分辨率，耗时更长；仅 t2v/i2v/flf2v）。
 IC-LoRA 控制族（union_control/motion_control/inpaint/outpaint/ic_lora）：时长与画幅**跟随源视频/参考图**；`inputs.shorter_size` 128..768 且为 32 的倍数（默认 512）；`generation.strength` 0..1（guide 强度，默认 1.0）。
@@ -180,6 +204,33 @@ IC-LoRA 控制族（union_control/motion_control/inpaint/outpaint/ic_lora）：�
              "voice_kinds": ["local", "community", "cloud"] } } }
 ```
 
+`qwen3tts` 组同样附 **`model` 块**：
+
+```json
+{ "qwen3tts": { "workflows": { "voice_design": { "available": true, "runtime": "qwen3tts" },
+                               "voice_clone": { "available": true, "runtime": "qwen3tts" } },
+  "model": { "name": "Qwen3-TTS-12Hz-1.7B-VoiceDesign",
+             "weights": "Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign (huggingface)",
+             "weights_fingerprint": "<model.safetensors sha256 前 12 位>",
+             "engine": "faster-qwen3-tts 0.5.4",
+             "native_sample_rate": 24000,
+             "languages": ["auto", "Chinese", "English", "Japanese", "Korean",
+                           "German", "French", "Russian", "Portuguese",
+                           "Spanish", "Italian"],
+             "workflows": {
+               "voice_design": { "checkpoint": "Qwen3-TTS-12Hz-1.7B-VoiceDesign",
+                                 "input": "text + natural-language timbre description (instruct)",
+                                 "pinning": "none — every call re-samples a fresh timbre" },
+               "voice_clone": { "checkpoint": "Qwen3-TTS-12Hz-1.7B-Base",
+                                "weights_fingerprint": "<Base model.safetensors sha256 前 12 位>",
+                                "input": "text + 3s reference take + verbatim transcript (GET /v1/voices, or inline reference_audio+reference_text)",
+                                "pinning": "register the reference once via POST /v1/voices, then reuse the voice_id across lines" } },
+             "features": { "voice_design": true, "instruction_control": true,
+                           "voice_clone": true, "speed_control": true,
+                           "cuda_graph_accel": true, "mono_lossless_wav": true,
+                           "cpu_fallback": false } } } }
+```
+
 ### 4.3 `GET /v1/queue`
 
 `{ "active_profile", "state", "queued_total", "queued_by_profile": {…}, "admission_backoff": {…} }`
@@ -207,7 +258,7 @@ IC-LoRA 控制族（union_control/motion_control/inpaint/outpaint/ic_lora）：�
 | `DELETE /v1/voices/{id}` | 删除注册；历史产物不受影响，后续引用该 id 的任务提交即 400 |
 
 列表项字段：`{ id, name, description, source, kind, role, tags, license, model, version, updated_at, revisions }`。
-- `kind`：`local`（本项目授权录制）\| `community`（社区/官方示例导入）\| `cloud`（云端音色，本部署不涉及）——**兼容范围按 `model` 字段判定**
+- `kind`：`local`（本项目授权录制）\| `community`（社区/官方示例导入）\| `cloud`（云端音色，本部署不涉及）\| `designed`（qwen3tts voice_design 产物登记的固定音色）——**兼容范围按 `model` 字段判定**
 - `role`：调用方自定义的角色/用途分组标签（自由字符串），同角色多候选音色用不同 `id` + 同 `role`
 - `tags`：声线描述标签（性别/年龄段/气质），供前端分组
 
@@ -216,7 +267,7 @@ IC-LoRA 控制族（union_control/motion_control/inpaint/outpaint/ic_lora）：�
 
 - `prompt_asset` 必须是已上传的 `kind=audio` 资产（10–15s 单人无混响干声）；注册即时生效，无需重启，服务重启/模型运行时切换后依然可用（真相在 `config/voices.yaml`）
 - **重复注册规则**：同名 `id` 且 `replace` 缺省/false → `409`（detail 给当前 version）；`replace: true` → 旧版本自动进 `history`（保留 20 版）、`version` +1、`note` 记入历史快照——绝不静默覆盖
-- `model` 与本部署不符 → `422`（社区/模型专用预设导入时的兼容性校验，不入库）
+- `model` 与本部署不符 → `422`（社区/模型专用预设导入时的兼容性校验，不入库）。本部署接受 `Fun-CosyVoice3-*`（t2a 零样本音色）与 `Qwen3-TTS-12Hz-1.7B-Base`（voice_clone 固定音色，登记 voice_design 挑中产物时用这个值）
 - 也可直接编辑服务端 `config/voices.yaml` 的 `path:` 字段（盘内路径型，须在 `/mnt/data/AV` 下）；元数据键同为可选
 
 #### 音色注册表归属
@@ -238,6 +289,8 @@ IC-LoRA 控制族（union_control/motion_control/inpaint/outpaint/ic_lora）：�
 发音定制补充：多音字/专名在 `text` 内联拼音标记（官方语法 `[j][ǐ]`）；表演（情绪/语气/轻重音/方言）用 `instruction`；文本内还可插入 `[breath]` `[laughter]` `[cough]` `[sigh]` `<strong>…</strong>` 等官方细粒度标记——三者都不改动、也不会被朗读出台词本身。
 
 验收工具：服务端 `tools/cosyvoice_acceptance.py --script <台词JSON文件>` 按调用方提供的台词跑「默认/带指令」A/B 矩阵，自动校验 mono PCM16/时长/非静音/无削波/哈希回执/实际模式并产出听感检查清单报告。
+
+音色设计（qwen3tts）验收：服务端 `tools/qwen3tts_smoke.py` 跑生产形态行（含时段溢出报告、auto/英文语种切换、`speed` 语速、以及 **design → 登记 → voice_clone 固定音色全流程**），校验 48kHz mono PCM16 + 回执 meta；适合先用少量台词做音色描述 A/B（同文本换 `instruct`），挑中产物后按 §4.7 登记为固定音色再批量。
 
 
 ## 5. 调度与可靠性语义（调用方可依赖的行为）

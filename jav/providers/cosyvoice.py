@@ -6,6 +6,7 @@ hotfix 由 text 内联拼音标记（如 [j][ǐ]）直接透传，官方能力�
 """
 from __future__ import annotations
 
+from .. import config
 from .. import voices
 from ..store import cache_hash
 
@@ -114,12 +115,18 @@ def cache_key(payload: dict) -> str | None:
     gen = payload["generation"]
     if int(gen.get("seed", -1)) < 0:
         return None
+    # perf 指纹：TF32/FP16 会改生成字节，翻旋钮必须让旧缓存失效，否则会把
+    # fp32 产出的音频当 fp16 请求的缓存返回。另三个旋钮（特征缓存 / empty_cache
+    # 节流 / tril mask）逐位一致，故意不进指纹——不白白失效缓存。
+    # 读取时取 config.COSYVOICE_PERF_FINGERPRINT（不 import 期绑定），
+    # 这样运行中改旋钮立刻反映到缓存键上。
     return cache_hash({
         "provider": "cosyvoice", "workflow": "t2a", "text": payload["text"],
         "instruct_text": payload["instruct_text"], "voice_id": payload["voice_id"],
         "prompt_text": payload["prompt_text"], "text_frontend": payload["text_frontend"],
         "speed": gen["speed"], "sample_rate": gen["sample_rate"], "seed": gen["seed"],
         "assets": payload["assets"],
+        "perf": config.COSYVOICE_PERF_FINGERPRINT,
     })
 
 

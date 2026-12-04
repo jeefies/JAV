@@ -40,6 +40,13 @@
   `/home/jeefy/miniconda3/envs/comfyui/bin/python3`；旧 image env 已删除）。
   **例外：cosyvoice worker 用独立 venv `/mnt/data/AV/venvs/cosyvoice`**
   （python3.12 + torch 2.7.1+cu128）——见已知坑「CosyVoice 依赖隔离」。
+  **qwen3tts worker 不回独立 venv，就用统一 comfyui env**（2026-10-20）：
+  faster-qwen3-tts 的依赖 qwen-tts-hf 硬钉 `transformers>=5.15.1,<6`，而 comfyui
+  env 原生带 transformers 5 + torch 2.11+cu130（sm_120 graph 捕获实测正常），
+  装它比隔离 venv 更省且不冲突；**transformers 因此钉在 5.15.1**
+  （作者验证组合；5.20.1 未验证且 ROCm 侧报过 MimiConfig rope_theta），
+  `huggingface_hub` 保持 1.27.0 不动（diffusers 要 <2.0）。改这两个版本前先跑
+  LTX gemma_encoder 内部 API 导入检查（`modeling_rope_utils`/`modeling_auto`）。
 - 测试：`python3 -m pytest tests -q`（FakeBackend 驱动，秒级，不占 GPU/内存）；
   GPU 级验收见 README「当前状态」与 `tools/comfy_smoke.py`。
 - 修改 profile 预算：`jav/config.py`（默认值）或 `config/profiles.yaml`（覆盖）。
@@ -121,3 +128,33 @@
   cancelled），勿在别处绕过它直接 set_status("completed")。取消路径的
   `Path.unlink` 与 `_ingest_outputs` 共用 `_managed_roots`/`_contained` 白名单，
   任何新增 callback 路径消费者都必须先过 containment。
+- **Qwen3-TTS VoiceDesign + Base clone（2026-10-20 上线）**：
+  - provider `qwen3tts` / workflow `voice_design`（描述造音）与 `voice_clone`
+    （3 秒参考克隆=**固定音色**）/ profile `qwen3tts`（GPU-only，无 CPU 兜底槽）。
+    两个 workflow 共用 profile，worker 内双 checkpoint **互斥换装**（同时刻一个
+    驻留，切换 1-3s，VRAM 峰值不变）；`weights_missing` 是新 error_type（不重试）。
+  - **固定音色路线**（回应"挑中的音色固定不下来"）：voice_design 每次都是
+    "描述+采样"重新造音色会漂移 → 挑中产物后 `POST /v1/voices`
+    `{prompt_asset: <产物 asset_id>, prompt_text: <生成时 text>, model:
+    "Qwen3-TTS-12Hz-1.7B-Base", kind: "designed"}` 登记 → 之后 `voice_clone` +
+    `voice_id` 跨句稳定。voices.py 的 `_KINDS` 已加 `designed`；system.py 的
+    model 校验接受 `Fun*` 与 `Qwen3-TTS-12Hz-1.7B-Base` 两个部署名。
+  - **speed 语速**（两个 workflow 都有，0.5-2.0 默认 1.0）：上游 generate_*
+    无语速参数，worker 用 **ffmpeg atempo** 后处理（不变调），回执
+    `speed`+`speed_applied`；溢出判定用伸缩后时长（诚实回执）。
+  - **权重下载坑（2026-10-20 事故）**：`tools/download_qwen3tts.py` 曾因
+    `--repo` 不联动 `--dest`，让 Base 的 model.safetensors（同名文件）**覆盖**了
+    VoiceDesign 权重 + 污染 weights.json 条目。已修（`--dest` 默认 repo 名目录、
+    拒绝落到 models 根、registry 按目标路径写）。**恢复方法**：对两个 repo 各跑
+    一次下载脚本（sha 不符自动重下并修复 registry），勿手改 weights.json。
+  - 实测：加载 2.5s（换装热加载 0.6s），VoiceDesign 峰值 reserved 4.4G、
+    Base clone 驻留 4.8G → budget 6144；RTF 0.27–0.42，RSS 2.9G（budget 8192）。
+  - worker env 强制 `HF_HUB_OFFLINE=1`/`TRANSFORMERS_OFFLINE=1` + `HF_HOME`
+    指到 data/hf_home：权重只准读本地盘，缺失即 fail-closed（`weights_missing`），
+    不静默回源下载（回源会落到 /mnt/data/AV 之外，违反红线）。
+  - 启动时 stderr 有 `sox: not found` 警告（librosa 导入探测），无害。comfyui env
+    因安装附带 gradio/librosa/sox/onnxruntime 等（qwen-tts-hf 依赖树），未动
+    fastapi/diffusers/torch 主版本；**transformers 钉 5.15.1**（qwen-tts-hf 硬
+    依赖 ≥5.15.1；作者验证组合，5.20.1 未验证），`huggingface_hub` 保持 1.27.0。
+    改这两个版本前先跑 LTX gemma_encoder 内部 API 导入检查
+    （`modeling_rope_utils`/`modeling_auto`）。

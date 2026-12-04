@@ -42,6 +42,10 @@ python3 tools/verify_weights.py         # 全部权重（registry 47 项 ~153G�
 - ZIT diffusers 快照：`/mnt/data/AV/models/Z-Image-Turbo`
 - LTX：`/mnt/data/AV/ComfyUI/models/{checkpoints,diffusion_models,...}`（2.5 distilled int8 + 控制 LoRA 全量在盘）
 - MH3：`ComfyUI/models/` int8-convrot 套件 + turbo/fun-control LoRA
+- Qwen3-TTS：`/mnt/data/AV/models/Qwen3-TTS-12Hz-1.7B-VoiceDesign`（音色设计）
+  + `Qwen3-TTS-12Hz-1.7B-Base`（3 秒参考克隆=固定音色）；下载/校验/登记用
+  `tools/download_qwen3tts.py`（**每个 repo 落自己的目录**，2026-10-20 曾因
+  `--repo` 不联动 `--dest` 让 Base 覆盖了 VoiceDesign 的 model.safetensors）
 
 ## 当前状态（2026-10-04）
 
@@ -52,6 +56,7 @@ python3 tools/verify_weights.py         # 全部权重（registry 47 项 ~153G�
 | mh3.fl2va | ✅ pruned int8-convrot + nvfp4 TE + 双 VAE ~50.5G + turbo LoRA 2.0G | ✅ t2v / i2v / fl2v / multiframe(含 video 关键帧=continuation) 首验出片，capability 已点亮 |
 | mh3.ref2va | ✅ ref2va pruned int8 21G + turbo LoRA 2.0G + fun-controlnet union int8 6.8G（2.0 + 原版） | ✅ ref2v（双参考图 Autogrow）与 **fun_control**（ModelPatch controlnet）首验出片，capability 已点亮 |
 | cosyvoice | ✅ Fun-CosyVoice3-0.5B-2512 9.1G（/mnt/data/AV/models/Fun-CosyVoice3-0.5B；worker 用独立 venv `/mnt/data/AV/venvs/cosyvoice`，torch 2.7.1+cu128——上游 pin 2.3.1 不支持本机 sm_120） | ✅ t2a 冒烟 3/3（plain/instruct2/内联试听+speed，48kHz mono PCM + duration_s + 缓存命中，VRAM 实测 3.7G / RSS 6.7G，见 `tools/cosyvoice_smoke.py`） |
+| qwen3tts | ✅ Qwen3-TTS-12Hz-1.7B-VoiceDesign 3.6G + 同门 1.7B-Base 3.6G（`/mnt/data/AV/models/Qwen3-TTS-12Hz-1.7B-{VoiceDesign,Base}`；worker 用统一 comfyui env，faster-qwen3-tts 0.5.4 CUDA graph 加速——hsiang-han/Qwen3-TTS-API 的推理引擎；transformers 钉 5.15.1；双 checkpoint 互斥换装） | ✅ voice_design 冒烟 5/5 + speed(atempo 1.3x) + **design→登记→voice_clone 固定音色全流程**（48kHz mono PCM + meta 回执，加载 2.5s、RTF 0.27–0.42、VRAM 峰值 4.8G / RSS 2.9G，见 `tools/qwen3tts_smoke.py`） |
 
 20/20 工作流 available。**真实生成回归**：`tools/live_e2e.py`（对运行中的服务走
 HTTP + SDK，产物用 PIL/ffprobe 做内容级断言，分阶段 `--stage zit,ltx25,control,mh3`）；

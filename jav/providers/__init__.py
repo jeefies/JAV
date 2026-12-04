@@ -3,9 +3,10 @@ from __future__ import annotations
 
 from .. import config
 from ..models import PROVIDER_WORKFLOWS, ProviderError
-from . import cosyvoice, ltx25, mh3, zit
+from . import cosyvoice, ltx25, mh3, qwen3tts, zit
 
-PROVIDERS = {"zit": zit, "ltx25": ltx25, "mh3": mh3, "cosyvoice": cosyvoice}
+PROVIDERS = {"zit": zit, "ltx25": ltx25, "mh3": mh3, "cosyvoice": cosyvoice,
+             "qwen3tts": qwen3tts}
 
 
 def resolve_profile(provider: str, workflow: str) -> str:

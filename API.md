@@ -26,10 +26,10 @@
 
 ## 概念
 
-- **provider**：`zit` | `ltx25` | `mh3` | `cosyvoice`
+- **provider**：`zit` | `ltx25` | `mh3` | `cosyvoice` | `qwen3tts`
 - **workflow**：provider 内的能力名（见 `/v1/capabilities`）
 - **runtime_profile**：真正占用 GPU 的资源档位（`zit` / `ltx25` / `mh3.fl2va` / `mh3.ref2va` /
-  `cosyvoice`），互斥调度，同一时刻仅一个常驻
+  `cosyvoice` / `qwen3tts`），互斥调度，同一时刻仅一个常驻
 
 | provider.workflow | runtime_profile |
 |---|---|
@@ -38,6 +38,7 @@
 | mh3.t2v / i2v / fl2v | mh3.fl2va |
 | mh3.ref2v / fun_control / multiframe | mh3.ref2va |
 | cosyvoice.t2a | cosyvoice |
+| qwen3tts.voice_design / qwen3tts.voice_clone | qwen3tts |
 
 已验证扩展语义：
 - `ltx25`：`generation.mode = "fast"`（默认，单段 distilled 8 步）| `"high"`
@@ -98,6 +99,43 @@
     `sample_rate`、`peak_dbfs`、`rms_dbfs`、`clipped_samples`、`device`
     （cuda=GPU 快通道 / cpu=兜底通道），见 worker `_audio_metrics`）
   - 多音字：`text` 内联拼音标记（`[j][ǐ]` 官方 hotfix 语法）直接透传
+- `qwen3tts`（Qwen3-TTS-12Hz-1.7B-VoiceDesign 音色设计 + 同门 1.7B-Base 音色克隆，
+  worker=统一 comfyui env，推理引擎 faster-qwen3-tts CUDA graph 加速，见「系统」节）：
+  - `voice_design` 输入：`text`（必填，逐字朗读，≤5000 字符）+ `instruct`
+    （必填，自然语言音色描述——**中文描述开箱支持**，如"成年青年男声，克制、
+    稍疲惫，普通说话"；≤1000 字符）+ `language`（默认 `Chinese`；支持
+    auto/Chinese/English/Japanese/Korean/German/French/Russian/Portuguese/
+    Spanish/Italian，大小写不敏感）
+  - **voice_design 的音色不固定**：每次生成都是"描述+采样"重新造音色，跨句会漂移。
+    **固定音色路线（design → 选中 → pin → clone）**：① 用 voice_design 跑几句
+    候选；② 挑中一条产物，`POST /v1/voices` 以 `{id, name, prompt_asset: <该产物
+    的 asset_id>, prompt_text: <生成时用的 text>, model: "Qwen3-TTS-12Hz-1.7B-Base",
+    kind: "designed"}` 登记（版本化/409 不覆盖语义同 cosyvoice 音色）；③ 之后所有
+    台词走 `voice_clone` + `voice_id`，音色跨句跨场景稳定
+  - `voice_clone` 输入：`text`（必填）+ 音色二选一：`voice_id`（`GET /v1/voices`
+    注册表，固定音色路线）或 `reference_audio`+`reference_text`（内联试听，
+    3 秒干声 + 逐字稿，必须成对）；`instruct`（可选，叠加表演指令）；`language`、
+    `duration_limit_s` 同 voice_design
+  - `generation.speed` 0.5..2.0（默认 1.0；**两个 workflow 都支持**）：上游无语速
+    参数，由 worker 用 ffmpeg atempo 在输出侧时间伸缩（不变调），语义与
+    cosyvoice.t2a 的 speed 一致；回执 `speed` + `speed_applied`
+  - `generation.temperature` 0.1..1.5（默认 0.9，上游默认档）；`max_new_tokens`
+    256..8192（默认 2048，≈170s 音频上限）；`seed` 默认 **42**；`sample_rate`
+    默认 48000（模型原生 24k 重采样，输出 WAV 单声道 PCM16）
+  - **采样说明**：上游 `generate_*` 为采样解码且无 seed 钩子，`torch.manual_seed`
+    只是尽力而为——**同 seed 不保证逐样本复现**；相同参数的重复请求由 §7 输出缓存
+    稳定返回首次结果（回执 `seed_used` 如实记录）
+  - **参数白名单**：inputs/generation 未知键直接 400（不接受后忽略）；
+    voice_design 与 voice_clone 的白名单不同（如 voice_design 传 voice_id 会 400）
+  - `inputs.duration_limit_s`（时段上限：超限仅 meta.overflow=true 报告，永不截断/加速）
+  - 输出 outputs[] 带 `duration_s` + `sha256` + `size_bytes` + `meta`（回执：
+    `mode`="voice_design"/"voice_clone"、`instruction` 描述/指令原文（clone 未传时
+    为 null）、`voice_id`（clone）、`language`、`temperature`、`max_new_tokens`、
+    `seed_used`、`speed`/`speed_applied`、`sample_rate`/`model_sample_rate`、
+    `peak_dbfs`、`rms_dbfs`、`clipped_samples`、`device`）
+  - GPU-only：1.7B 在 CPU 无实用价值，不开 CPU 兜底槽；GPU 被其他家族占用时
+    任务正常排队（与 zit 同语义）。两个 checkpoint 在同一个 qwen3tts profile 内
+    互斥换装（切换约 1-3s，VRAM 峰值不变）
 
 ## 任务
 
@@ -203,7 +241,9 @@
   （原子替换），即时生效。文件路径型条目直接编辑 voices.yaml 的 `path:`（限 /mnt/data/AV）
 - `DELETE /v1/voices/{id}` — 删除注册（产物/资产不动）；不存在 404
 - `GET /v1/capabilities` 的 cosyvoice 组附 `model` 块（名称/权重 sha 指纹/code_revision/
-  native_sample_rate/features/voice_kinds，见 capabilities.py `_cosyvoice_model_info`）
+  native_sample_rate/features/voice_kinds，见 capabilities.py `_cosyvoice_model_info`）；
+  qwen3tts 组附 `model` 块（名称/权重 sha 指纹/engine 版本/native_sample_rate/
+  languages/features，见 `_qwen3tts_model_info`）
 - `GET /v1/queue` — `{active_profile, state, streak, queued_by_profile,
   queued_total, admission_backoff, cpu_active_profile, cpu_state}`
   （`cpu_*` 为 CPU 兜底通道槽位，2026-10-06 增；无兜底任务时为 null/STOPPED）

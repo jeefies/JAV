@@ -94,6 +94,145 @@ def test_cache_key_determinism(registry):
     assert cv.cache_key(p3) is None
 
 
+# CV_* 性能旋钮全集（CV_TRIL_MASK_FAST 已于 2026-11-11 删除：实测净回归）。
+# worker 侧契约固定这几个名字，漏发 = 走 worker 的 fail-closed 默认值。
+PERF_KNOBS = ("CV_TF32", "CV_FP16", "CV_INSTRUCT_CACHE",
+              "CV_EMPTY_CACHE_THROTTLE", "CV_PERF_TRACK")
+
+
+def test_env_vars_perf_knobs():
+    # 两条 lane 必须都拿到全部 5 个 CV_* 旋钮，且默认值与契约一致
+    # （JAV_CV_TF32=1 / FP16=0 / 其余三个=1 / PERF_TRACK=0）。
+    from jav.runtime.cosyvoice import CosyVoiceBackend
+
+    gpu = CosyVoiceBackend(config.Profile(
+        name="cosyvoice", backend="cosyvoice_subprocess",
+        ram_budget_mb=12288, vram_budget_mb=6144))
+    env = gpu.env_vars()
+    for k, want in (("CV_TF32", "1"), ("CV_FP16", "0"),
+                    ("CV_INSTRUCT_CACHE", "1"),
+                    ("CV_EMPTY_CACHE_THROTTLE", "1"),
+                    ("CV_PERF_TRACK", "0")):
+        assert env[k] == want, (k, env.get(k))
+    assert env.get("CV_LANE") != "cpu"       # GPU lane 不打 CPU lane 标签
+    assert env.get("CUDA_VISIBLE_DEVICES", "0") != ""
+
+    cpu = CosyVoiceBackend(config.Profile(
+        name="cosyvoice-cpu", backend="cosyvoice_subprocess", gpu=False,
+        ram_budget_mb=10240, vram_budget_mb=0))
+    cpu_env = cpu.env_vars()
+    assert cpu_env["CV_LANE"] == "cpu"       # 兜底通道 lane 标签
+    assert cpu_env["CUDA_VISIBLE_DEVICES"] == ""
+    assert cpu_env["OMP_NUM_THREADS"] == str(config.COSYVOICE_CPU_THREADS)
+    assert cpu_env["MKL_NUM_THREADS"] == str(config.COSYVOICE_CPU_THREADS)
+    # 旋钮不按 lane 分流：CPU lane 同样要特征缓存（RTF≈2.0，收益比例一样大）
+    for k in PERF_KNOBS:
+        assert cpu_env[k] == env[k], k
+
+
+def test_env_vars_no_tril_knob():
+    # 已删除的旋钮不得残留：worker 侧已移除 CV_TRIL_MASK_FAST，JAV 若还下发
+    # 只会让人误以为它有效（无害的孤儿变量 = 最大的误导源）。
+    from jav.runtime.cosyvoice import CosyVoiceBackend
+
+    backend = CosyVoiceBackend(config.Profile(
+        name="cosyvoice", backend="cosyvoice_subprocess",
+        ram_budget_mb=12288, vram_budget_mb=6144))
+    env = backend.env_vars()
+    assert "CV_TRIL_MASK_FAST" not in env
+    assert not hasattr(config, "COSYVOICE_TRIL_MASK_FAST")
+
+
+def test_env_vars_knob_values_follow_config(monkeypatch):
+    # 关掉 JAV_CV_TF32 / 打开 JAV_CV_FP16 / JAV_CV_PERF_TRACK 后，下发给 worker
+    # 的字面量必须跟着变（PERF_TRACK 默认关，翻它要能真的开起来）。
+    from jav.runtime.cosyvoice import CosyVoiceBackend
+
+    monkeypatch.setattr(config, "COSYVOICE_TF32", False)
+    monkeypatch.setattr(config, "COSYVOICE_FP16", True)
+    monkeypatch.setattr(config, "COSYVOICE_PERF_TRACK", True)
+    backend = CosyVoiceBackend(config.Profile(
+        name="cosyvoice", backend="cosyvoice_subprocess",
+        ram_budget_mb=12288, vram_budget_mb=6144))
+    env = backend.env_vars()
+    assert env["CV_TF32"] == "0" and env["CV_FP16"] == "1"
+    assert env["CV_PERF_TRACK"] == "1"
+
+
+def test_cache_key_tracks_perf_fingerprint(registry):
+    # TF32/FP16 改数值 → 翻旋钮必须换缓存键（否则 fp32 产物会被当 fp16 的缓存）
+    p = cv.normalize("t2a", T2A["inputs"], T2A["generation"])
+    p["job_id"] = "j1"
+    base = cv.cache_key(p)
+    assert base is not None
+    original = config.COSYVOICE_PERF_FINGERPRINT
+    try:
+        config.COSYVOICE_PERF_FINGERPRINT = "tf32=0;fp16=1"
+        flipped = cv.cache_key(p)
+    finally:
+        config.COSYVOICE_PERF_FINGERPRINT = original
+    assert flipped != base
+    # 还原后回到原键（键只由指纹决定，无其他隐状态）
+    assert cv.cache_key(p) == base
+
+
+# 逐位一致（或只影响回执字段）的旋钮：不得进缓存键指纹
+BIT_IDENTICAL_KNOBS = ("instruct_cache", "empty_cache_throttle", "perf_track")
+# 会改生成字节的旋钮：必须进指纹，否则缓存会把 fp32 产物当 fp16 请求的返回
+NUMERIC_KNOBS = ("tf32", "fp16")
+
+
+def test_cache_key_ignores_bit_identical_knobs(registry):
+    # 逐位一致的旋钮不得进缓存键：翻它们不该让旧缓存白白失效
+    p = cv.normalize("t2a", T2A["inputs"], T2A["generation"])
+    p["job_id"] = "j1"
+    base = cv.cache_key(p)
+    original = (config.COSYVOICE_INSTRUCT_CACHE,
+                config.COSYVOICE_EMPTY_CACHE_THROTTLE,
+                config.COSYVOICE_PERF_TRACK)
+    try:
+        config.COSYVOICE_INSTRUCT_CACHE = not original[0]
+        config.COSYVOICE_EMPTY_CACHE_THROTTLE = not original[1]
+        config.COSYVOICE_PERF_TRACK = not original[2]
+        assert cv.cache_key(p) == base
+    finally:
+        (config.COSYVOICE_INSTRUCT_CACHE,
+         config.COSYVOICE_EMPTY_CACHE_THROTTLE,
+         config.COSYVOICE_PERF_TRACK) = original
+    # 直接查指纹内容：上面的"键不变"其实只证明 cache_key 读了
+    # config.COSYVOICE_PERF_FINGERPRINT 这一个常量——即使这些旋钮被**错误地**
+    # 写进指纹，键也照样不变。所以必须回头看指纹字符串本身。
+    fp = config.COSYVOICE_PERF_FINGERPRINT
+    for knob in BIT_IDENTICAL_KNOBS:
+        assert knob not in fp, (knob, fp)
+    # 反向：改数值的两个旋钮必须在指纹里，不能悄悄丢掉
+    for knob in NUMERIC_KNOBS:
+        assert f"{knob}=" in fp, (knob, fp)
+    assert fp == ("tf32=%d;fp16=%d" % (int(config.COSYVOICE_TF32),
+                                       int(config.COSYVOICE_FP16)))
+
+
+def test_perf_fingerprint_covers_numeric_knobs():
+    # 指纹必须随 TF32/FP16 的当前值变化（provider 读时不 import 期绑定），
+    # 且两个旋钮各自独立——不能因为都翻就得到同一个指纹。
+    tf32, fp16 = config.COSYVOICE_TF32, config.COSYVOICE_FP16
+    original = config.COSYVOICE_PERF_FINGERPRINT
+    try:
+        config.COSYVOICE_TF32, config.COSYVOICE_FP16 = True, False
+        config.COSYVOICE_PERF_FINGERPRINT = \
+            f"tf32={int(config.COSYVOICE_TF32)};fp16={int(config.COSYVOICE_FP16)}"
+        on = config.COSYVOICE_PERF_FINGERPRINT
+        config.COSYVOICE_TF32, config.COSYVOICE_FP16 = False, True
+        config.COSYVOICE_PERF_FINGERPRINT = \
+            f"tf32={int(config.COSYVOICE_TF32)};fp16={int(config.COSYVOICE_FP16)}"
+        off = config.COSYVOICE_PERF_FINGERPRINT
+    finally:
+        config.COSYVOICE_TF32, config.COSYVOICE_FP16 = tf32, fp16
+        config.COSYVOICE_PERF_FINGERPRINT = original
+    assert on == "tf32=1;fp16=0" and off == "tf32=0;fp16=1"
+    assert on != off and original in (on, off)
+
+
 def test_compile_paths(registry):
     p = cv.normalize("t2a", T2A["inputs"], T2A["generation"])
     p["job_id"] = "job_x"

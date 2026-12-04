@@ -11,7 +11,7 @@ from jav.providers import ltx25
 
 @pytest.fixture(autouse=True)
 def _tpl_root(monkeypatch):
-    monkeypatch.setattr(config, "BASE_DIR", Path("/mnt/data/AV/JAV"))
+    monkeypatch.setattr(config, "BASE_DIR", Path(__file__).resolve().parents[1])
 
 
 def _compile(inputs, generation=None):

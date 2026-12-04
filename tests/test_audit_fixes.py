@@ -3,12 +3,10 @@
 Every test pins one reviewed finding: scheduler starvation/chokepoint/
 containment, profile merge, timeout policy, capability gates, docs-vs-code
 contract aliases, and auth details."""
-import sys
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-sys.path.insert(0, "/mnt/data/AV/JAV")
 
 import pytest
 
@@ -22,7 +20,7 @@ from jav.scheduler import RETRYABLE_ERRORS
 class TestGraphContract:
     @pytest.fixture(autouse=True)
     def real_workflows(self, monkeypatch):
-        monkeypatch.setattr(config, "BASE_DIR", Path("/mnt/data/AV/JAV"))
+        monkeypatch.setattr(config, "BASE_DIR", Path(__file__).resolve().parents[1])
 
     def _compile(self, provider, workflow, inputs, generation=None):
         p = provider.normalize(workflow, inputs, generation or {})
@@ -256,7 +254,7 @@ class TestBatchContract:
 # ------------------------------------------------------------- dead code ---
 class TestDeadChainRemoved:
     def test_output_kinds_gone(self, monkeypatch):
-        monkeypatch.setattr(config, "BASE_DIR", Path("/mnt/data/AV/JAV"))
+        monkeypatch.setattr(config, "BASE_DIR", Path(__file__).resolve().parents[1])
         from jav.providers import comfy_provider
         assert not hasattr(comfy_provider, "output_kinds")
         p = ltx25.normalize("t2v", {"prompt": "x"}, {})

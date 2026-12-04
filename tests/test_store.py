@@ -2,6 +2,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from jav import config
 
 
 @pytest.fixture
@@ -75,7 +76,7 @@ def test_cache_hit_lookup(store):
     ck = "deadbeef"
     j = mk(store, status="completed", cache_key=ck)
     from pathlib import Path
-    f = Path("/tmp/kilo/jav-test/data/outputs/cachetest.png")
+    f = config.OUTPUTS_DIR / "cachetest.png"
     f.parent.mkdir(parents=True, exist_ok=True)
     f.write_bytes(b"img")
     store.add_output(j["id"], "image", None, str(f))

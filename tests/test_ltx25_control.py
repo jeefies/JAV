@@ -1,8 +1,6 @@
 """LTX-2.5 IC-LoRA control workflows: normalize/compile/validation logic."""
-import sys
 from pathlib import Path
 
-sys.path.insert(0, "/mnt/data/AV/JAV")
 
 import pytest
 
@@ -15,7 +13,7 @@ from jav.providers import ltx25
 def real_workflows(monkeypatch):
     # conftest relocates BASE_DIR to a tmp tree; template compilation must
     # read the real jav/workflows/ graphs
-    monkeypatch.setattr(config, "BASE_DIR", Path("/mnt/data/AV/JAV"))
+    monkeypatch.setattr(config, "BASE_DIR", Path(__file__).resolve().parents[1])
 
 
 def compile_ok(workflow, inputs, generation=None):

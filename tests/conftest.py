@@ -1,25 +1,33 @@
 import os
+import tempfile
+from pathlib import Path
 
-os.environ["JAV_BASE_DIR"] = "/tmp/kilo/jav-test"
-os.environ["JAV_DATA_DIR"] = "/tmp/kilo/jav-test/data"
-os.environ["JAV_LOG_DIR"] = "/tmp/kilo/jav-test/logs"
+# 路径不写死：仓库根由本文件位置推导；测试沙箱默认 <tmp>/kilo/jav-test
+# （Linux 上即原来的 /tmp/kilo/jav-test），可用 JAV_TEST_ROOT 覆盖。
+REPO_ROOT = Path(__file__).resolve().parents[1]
+TEST_ROOT = Path(os.getenv("JAV_TEST_ROOT",
+                           Path(tempfile.gettempdir()) / "kilo" / "jav-test"))
+
+os.environ["JAV_BASE_DIR"] = str(TEST_ROOT)
+os.environ["JAV_DATA_DIR"] = str(TEST_ROOT / "data")
+os.environ["JAV_LOG_DIR"] = str(TEST_ROOT / "logs")
 
 import shutil
 import sys
 
-sys.path.insert(0, "/mnt/data/AV/JAV")
+sys.path.insert(0, str(REPO_ROOT))
 
 import pytest
 
-shutil.rmtree("/tmp/kilo/jav-test", ignore_errors=True)
+shutil.rmtree(TEST_ROOT, ignore_errors=True)
 
 from jav import config
 
-config.DATA_DIR = __import__("pathlib").Path("/tmp/kilo/jav-test/data")
+config.DATA_DIR = TEST_ROOT / "data"
 config.ASSETS_DIR = config.DATA_DIR / "assets"
 config.OUTPUTS_DIR = config.DATA_DIR / "outputs"
 config.HF_HOME_DIR = config.DATA_DIR / "hf_home"
-config.LOG_DIR = __import__("pathlib").Path("/tmp/kilo/jav-test/logs")
+config.LOG_DIR = TEST_ROOT / "logs"
 config.DB_PATH = config.DATA_DIR / "jav.db"
 config.ZIT_WEIGHTS_DIR = config.DATA_DIR / "fake_zit_weights"
 config.ZIT_WEIGHTS_DIR.mkdir(parents=True, exist_ok=True)

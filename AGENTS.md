@@ -124,6 +124,13 @@
   模型采样率 → 重采样到 `generation.sample_rate`（默认 48k）mono PCM16。
   wetext FST 自动缓存于 ~/.cache/modelscope/hub/pengzhendong（只含 .fst，不触发
   audit_weights 红线；缺失时官方降级为无前端，CV3 自带文本归一化，无碍）。
+- **capability_flags.json 丢失事故（2026-11-15 发生，12-04 发现）**：文件被抹成
+  仅剩 `cosyvoice.t2a`，全部视频与 qwen3tts 静默退回 "not validated"（公开 API
+  415），约三周无人察觉；元凶未能确认（非 pytest——conftest 隔离到 /tmp；非
+  mutagen/syncthing）。按 jobs 表 completed 记录恢复。`mark_validated` 现写前
+  保留 `.prev`、坏文件挪 `.corrupt-<ts>` 留证；**删除文件 = 重置验证** 的语义
+  不变（测试依赖）。恢复方法：取 `.prev`，或按 jobs 表 distinct
+  (provider,workflow) where status='completed' 重建。
 - 调度器 `_finish` 是取消竞态的最后闸口（completed + cancel_requested → 落定
   cancelled），勿在别处绕过它直接 set_status("completed")。取消路径的
   `Path.unlink` 与 `_ingest_outputs` 共用 `_managed_roots`/`_contained` 白名单，

@@ -322,6 +322,20 @@ def mark_validated(provider: str, workflow: str):
             return  # already validated: skip the per-completion no-op rewrite
         flags[key] = True
         FLAGS_FILE.parent.mkdir(parents=True, exist_ok=True)
+        # 2026-12-04 复盘：11-15 flags 文件被抹成仅剩一条（全部视频/qwen3tts
+        # 掉回 "not validated"），且无副本可恢复。写入前保留上一版到 .prev：
+        # 文件被删后的首次写入不会覆盖 .prev，人工可据此恢复；文件损坏且无
+        # last-good 时先把坏文件挪走留证，不再静默覆盖。
+        if FLAGS_FILE.exists():
+            prev = FLAGS_FILE.with_name(FLAGS_FILE.name + ".prev")
+            try:
+                raw = FLAGS_FILE.read_bytes()
+                json.loads(raw)
+                prev.write_bytes(raw)
+            except Exception:
+                if _LAST_GOOD_FLAGS is None:
+                    FLAGS_FILE.replace(FLAGS_FILE.with_name(
+                        f"{FLAGS_FILE.name}.corrupt-{int(time.time())}"))
         tmp = FLAGS_FILE.with_name(f".flags.{os.getpid()}.tmp")
         tmp.write_text(json.dumps(flags, indent=1))
         os.replace(tmp, FLAGS_FILE)  # atomic: readers never see a torn file

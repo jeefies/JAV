@@ -313,6 +313,28 @@ class TestFlagsDurability:
             corrupt.unlink(missing_ok=True)
 
 
+    def test_flags_wipe_keeps_prev_for_recovery(self):
+        """12-04 复盘：文件被删后首次 mark 不得抹掉 .prev 中的完整旧版。"""
+        f = config.DATA_DIR / "capability_flags.json"
+        prev = f.with_name(f.name + ".prev")
+        f.unlink(missing_ok=True)
+        prev.unlink(missing_ok=True)
+        capabilities._LAST_GOOD_FLAGS = None
+        capabilities.mark_validated("zit", "keepA")
+        capabilities.mark_validated("zit", "keepB")    # .prev = {keepA}
+        f.unlink()                                      # 误删
+        capabilities.mark_validated("zit", "after")     # 不得覆盖 .prev
+        assert json.loads(prev.read_text()).get("zit.keepA")
+        assert not json.loads(f.read_text()).get("zit.keepA")  # 删除=重置语义不变
+        f.write_text("{trunca")
+        capabilities._LAST_GOOD_FLAGS = None
+        capabilities.mark_validated("zit", "post_corrupt")
+        assert list(f.parent.glob(f.name + ".corrupt-*"))      # 坏文件留证
+        for x in [f, prev, *f.parent.glob(f.name + ".corrupt-*")]:
+            x.unlink(missing_ok=True)
+        capabilities._LAST_GOOD_FLAGS = None
+
+
 # ----------------------------------------------------------- upload caps ---
 class TestUploadCaps:
     def test_raw_stream_over_cap_413_and_no_temp_leak(self, app_client):
